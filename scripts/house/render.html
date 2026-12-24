@@ -1,0 +1,369 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>The house: renderer</title>
+<!-- Draws the pictures for "How a project runs". render.mjs opens this page and saves them. model.js is the house,
+     plot.js what happens in which picture. This file is a small path tracer: sun, sky and lamps, followed as the
+     light bounces, plus the line drawing with hidden lines removed. -->
+<script src="model.js"></script>
+<script src="plot.js"></script>
+<script id="tools" type="x-shader">#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+uniform sampler2D prims, nodes; uniform int nodeCount, pass;
+uniform vec3 eye, right, up, ahead; uniform float lens, size;
+const float PI=3.14159265;
+uvec4 state;
+uint next(){state.x=state.x*1664525u+1013904223u;uint w=((state.x>>((state.x>>28)+4u))^state.x)*277803737u;return (w>>22)^w;}
+float rnd(){return float(next()>>8)/16777216.;}
+void start(ivec2 p){state=uvec4(uint(p.x)*1973u+uint(p.y)*9277u+uint(pass)*26699u+911u);next();next();}
+vec4 P(int i,int k){int n=i*6+k;return texelFetch(prims,ivec2(n&1023,n>>10),0);}
+vec4 N(int i,int k){int n=i*2+k;return texelFetch(nodes,ivec2(n&1023,n>>10),0);}
+uint h3(ivec3 p){uvec3 u=uvec3(p+ivec3(90000));uint h=u.x*374761393u+u.y*668265263u+u.z*2147483647u;h=(h^(h>>13))*1274126177u;return h^(h>>16);}
+float vn(vec3 p){ivec3 i=ivec3(floor(p));vec3 f=fract(p);f=f*f*f*(f*(f*6.-15.)+10.);
+  #define H(x,y,z) (float(h3(i+ivec3(x,y,z))&65535u)/65535.)
+  return mix(mix(mix(H(0,0,0),H(1,0,0),f.x),mix(H(0,1,0),H(1,1,0),f.x),f.y),mix(mix(H(0,0,1),H(1,0,1),f.x),mix(H(0,1,1),H(1,1,1),f.x),f.y),f.z);}
+float fbm(vec3 p){return .53*vn(p)+.27*vn(p*2.03+7.1)+.13*vn(p*4.1+3.7)+.07*vn(p*8.3+1.9);}
+struct Hit{float t;int id;vec3 n;int face;}; // face: axis for boxes, 0 tile / 1 underside / 2 edge for roofs
+bool there(int i,vec3 p){ vec4 e=P(i,5); if(e.x>=9.) return true; return dot(p.xy,vec2(.05,.045))+.5+(fbm(p*1.6)-.5)*.35<e.x; }
+void test(int i,vec3 o,vec3 d,float from,bool noGlass,inout Hit h){
+  vec4 a=P(i,0),b=P(i,1); int type=int(a.w),mat=int(b.w); if(noGlass&&mat==14) return;
+  float t=1e9; vec3 n=vec3(0); int face=0;
+  if(type<=1){
+    vec3 u=P(i,2).xyz,v=P(i,3).xyz,w=cross(u,v),q=o-a.xyz,ro=vec3(dot(q,u),dot(q,v),dot(q,w)),rd=vec3(dot(d,u),dot(d,v),dot(d,w)),m=1./rd,s=b.xyz;
+    vec3 k=abs(m)*s,t1=-m*ro-k,t2=-m*ro+k; float tn=max(max(t1.x,t1.y),t1.z),tf=min(min(t2.x,t2.y),t2.z); if(tn>tf||tf<from||tn>h.t) return;
+    vec3 l;
+    if(type==0){ if(tn>from){t=tn;face=tn==t1.x?0:tn==t1.y?1:2;}else{t=tf;face=tf==t2.x?0:tf==t2.y?1:2;} l=vec3(0); l[face]=sign((ro+rd*t)[face]); }
+    else { if(tn<from) return; float r=P(i,5).y; vec3 z=s-r,pos=ro+tn*rd,g=sign(pos); vec3 r0=ro*g,r1=rd*g; pos=pos*g-z; pos=max(pos.xyz,pos.yzx); t=tn;
+      if(min(min(pos.x,pos.y),pos.z)>=0.){ vec3 oc=r0-z,dd=r1*r1,oo=oc*oc,od=oc*r1; float ra=r*r; t=1e9;
+        {float bb=od.x+od.y+od.z,c=oo.x+oo.y+oo.z-ra,q2=bb*bb-c; if(q2>0.) t=-bb-sqrt(q2);}
+        {float A=dd.y+dd.z,B=od.y+od.z,C=oo.y+oo.z-ra,q2=B*B-A*C; if(q2>0.){q2=(-B-sqrt(q2))/A; if(q2>0.&&q2<t&&abs(r0.x+r1.x*q2)<z.x)t=q2;}}
+        {float A=dd.z+dd.x,B=od.z+od.x,C=oo.z+oo.x-ra,q2=B*B-A*C; if(q2>0.){q2=(-B-sqrt(q2))/A; if(q2>0.&&q2<t&&abs(r0.y+r1.y*q2)<z.y)t=q2;}}
+        {float A=dd.x+dd.y,B=od.x+od.y,C=oo.x+oo.y-ra,q2=B*B-A*C; if(q2>0.){q2=(-B-sqrt(q2))/A; if(q2>0.&&q2<t&&abs(r0.z+r1.z*q2)<z.z)t=q2;}}
+      }
+      if(t>1e8||t<from) return; vec3 e=ro+rd*t; l=sign(e)*normalize(max(abs(e)-z,vec3(1e-5)));
+    }
+    n=u*l.x+v*l.y+w*l.z;
+  } else if(type==2){
+    float r=P(i,2).x; vec3 ba=b.xyz-a.xyz,oc=o-a.xyz; float near=dot(ba*.5-oc,d); oc+=near*d; from-=near; float bb=dot(ba,ba),bd=dot(ba,d),bo=dot(ba,oc),k2=bb-bd*bd,k1=bb*dot(oc,d)-bo*bd,k0=bb*dot(oc,oc)-bo*bo-r*r*bb,q=k1*k1-k2*k0; if(q<0.) return; q=sqrt(q);
+    t=(-k1-q)/k2; float y=bo+t*bd;
+    if(y>0.&&y<bb) n=normalize(oc+t*d-ba*y/bb);
+    else { t=((y<0.?0.:bb)-bo)/bd; if(abs(k1+k2*t)>=q) return; n=ba*sign(y)/sqrt(bb); face=2; }
+    if(t<=from) return; t+=near; from+=near;
+  } else if(type==3){
+    float near=dot(a.xyz-o,d); vec3 q=(o+near*d-a.xyz)/b.xyz,e=d/b.xyz; float A=dot(e,e),B=dot(q,e),C=dot(q,q)-1.,k=B*B-A*C; if(k<0.) return; t=(-B-sqrt(k))/A; n=normalize((q+e*t)/b.xyz); t+=near;
+  } else if(type==4){
+    vec3 u=P(i,2).xyz,v=P(i,3).xyz; n=cross(u,v); float dn=dot(d,n); if(abs(dn)<1e-5) return; t=dot(a.xyz-o,n)/dn; if(t<from||t>h.t) return;
+    vec3 q=o+d*t-a.xyz; float x=dot(q,u)/b.x,y=abs(dot(q,v))/b.y; if(abs(x)>1.||y>(1.-x*x)*(1.+.35*x)) return; n=normalize(n+v*sign(dot(q,v))*.35);
+  } else { // roof: the space between two hipped surfaces, one above the other
+    float T=P(i,2).x; vec3 q=o-a.xyz; vec2 s=b.xy; float K=b.z; vec2 n0=vec2(-1e9),dum; float O0=-1e9,O1=1e9,I0=-1e9,I1=1e9; vec3 no0=vec3(0),no1=vec3(0),ni0=vec3(0),ni1=vec3(0); int e0=0,e1=0;
+    for(int k=0;k<8;k++){ int x=k&1; float g=(k&2)==0?1.:-1.; bool side=k>=4;
+      // half spaces: slope  z - K*(s - g*xy) <= c     side  g*xy <= s
+      vec3 m=side?vec3(0):vec3(0,0,1); m[x]=side?g:K*g; float c=side?s[x]:K*s[x], dn=dot(m,d), base=dot(m,q);
+      for(int w=0;w<2;w++){ if(side&&w==1) continue; float C=c+(side?0.:w==0?T:0.),tt=(C-base)/dn; bool enter=dn<0.;
+        if(abs(dn)<1e-7){ if(base>C){ if(w==0)O0=1e9; else I0=1e9; } continue; }
+        if(w==0){ if(enter){if(tt>O0){O0=tt;no0=m;e0=side?2:0;}}else if(tt<O1){O1=tt;no1=m;e1=side?2:0;} if(side){ if(enter){if(tt>I0){I0=tt;ni0=vec3(0);}}else if(tt<I1){I1=tt;ni1=vec3(0);} } }
+        else { if(enter){if(tt>I0){I0=tt;ni0=m;}}else if(tt<I1){I1=tt;ni1=m;} } } }
+    if(O0>O1||O1<from) return; bool in_=I0<I1;
+    if(O0>from&&(!in_||O0<I0||O0>I1)) {t=O0;n=no0;face=e0;}
+    if(in_&&I0>from&&I0>O0&&I0<O1&&I0<t&&dot(ni0,ni0)>0.) {t=I0;n=-ni0;face=1;}
+    if(in_&&I1>from&&I1>O0&&I1<O1&&I1<t&&dot(ni1,ni1)>0.) {t=I1;n=-ni1;face=1;}
+    if(O1>from&&O1<t&&(!in_||O1>I1||O1<I0)) {t=O1;n=no1;face=e1;}
+    if(t>1e8) return; n=normalize(n);
+  }
+  if(!(t>from&&t<h.t)) return;
+  float seen=P(i,4).w; if(seen<1.&&rnd()>seen) return;
+  if(!there(i,o+d*t)) return;
+  h=Hit(t,i,n,face);
+}
+Hit trace(vec3 o,vec3 d,float from,float far,bool noGlass){
+  Hit h=Hit(far,-1,vec3(0),0); vec3 inv=1./d; int i=0;
+  for(int g=0;g<6000&&i<nodeCount;g++){ vec4 a=N(i,0),b=N(i,1); vec3 p=(a.xyz-o)*inv,q=(b.xyz-o)*inv,lo=min(p,q),hi=max(p,q); float n=max(max(lo.x,lo.y),lo.z),f=min(min(hi.x,hi.y),hi.z);
+    if(n<=f&&f>from&&n<h.t){ int id=int(a.w); if(id>=0) test(id,o,d,from,noGlass,h); i++; } else i=int(b.w); }
+  return h;
+}
+bool blocked(vec3 o,vec3 d,float far){
+  Hit h=Hit(far,-1,vec3(0),0); vec3 inv=1./d; int i=0;
+  for(int g=0;g<6000&&i<nodeCount;g++){ vec4 a=N(i,0),b=N(i,1); vec3 p=(a.xyz-o)*inv,q=(b.xyz-o)*inv,lo=min(p,q),hi=max(p,q); float n=max(max(lo.x,lo.y),lo.z),f=min(min(hi.x,hi.y),hi.z);
+    if(n<=f&&f>1e-4&&n<far){ int id=int(a.w); if(id>=0){ int m=int(P(id,1).w); if(m!=13&&m!=26) test(id,o,d,1e-4,true,h); if(h.id>=0) return true; } i++; } else i=int(b.w); }
+  return false;
+}
+</script>
+<script id="lineV" type="x-shader">#version 300 es
+in vec2 corner; in vec4 a, b, c; // two ends in space; opacity, half width in pixels, gone below this height
+uniform vec3 eye, right, up, ahead; uniform float lens, size;
+out vec3 A, B; flat out vec4 seg; flat out vec3 how; flat out vec2 depth;
+vec3 look(vec3 p){vec3 q=p-eye;float z=dot(q,ahead);return vec3((vec2(dot(q,right),dot(q,up))/z/lens*.5+.5)*size,z);}
+void main(){ vec3 p=look(a.xyz),q=look(b.xyz); if(p.z<.05||q.z<.05){gl_Position=vec4(2,2,2,1);return;}
+  vec2 d=q.xy-p.xy; float l=length(d); d=l>1e-4?d/l:vec2(1,0); float w=c.y+1.5; vec2 at=mix(p.xy-d*w,q.xy+d*w,corner.x)+vec2(-d.y,d.x)*corner.y*w;
+  seg=vec4(p.xy,q.xy); how=c.xyz; depth=vec2(p.z,q.z); A=a.xyz; B=b.xyz; gl_Position=vec4(at/size*2.-1.,0,1); }
+</script>
+<script id="lines" type="x-shader">
+// The drawing: every edge as a line of one width, hidden where something stands in front of it
+in vec3 A, B; flat in vec4 seg; flat in vec3 how; flat in vec2 depth; out vec4 color;
+void main(){
+  start(ivec2(gl_FragCoord.xy)); vec2 shift=vec2(rnd(),rnd()); // the same shift for every line in a pixel
+  vec2 at=gl_FragCoord.xy-.5+shift, a=seg.xy, b=seg.zw, ab=b-a; float u=clamp(dot(at-a,ab)/max(dot(ab,ab),1e-6),0.,1.);
+  if(distance(at,a+ab*u)>how.y) discard;
+  float w=u*depth.x/mix(depth.y,depth.x,u); vec3 p=mix(A,B,w); if(p.z<how.z) discard;
+  vec3 d=p-eye; float l=length(d); d/=l;
+  // look along the line of sight to just in front of the edge
+  if(trace(eye,d,0.,l*.9985-.045,true).id>=0) discard;
+  color=vec4(how.x,0,0,1);
+}
+</script>
+<script id="light" type="x-shader">
+layout(location=0) out vec4 color; layout(location=1) out vec4 ground; layout(location=2) out vec4 paint; layout(location=3) out vec4 form;
+uniform int rayCount; uniform vec3 sunAt, sunC, skyC; uniform float coat, floorSeen, rim, aperture, focus, lampK; uniform vec4 lampP[16], lampC[16]; uniform int lampN;
+struct Skin{vec3 c;float rough;float f0;vec3 glow;float thin;};
+vec3 timber(vec3 w,float s,float dark,float tone,out float rough){ // w: along the grain, across, across
+  vec3 o=vec3(s*1.7,s*3.1,s*5.3); float bend=(fbm(vec3(w.x*1.5,w.yz*8.)+o)-.5)*.075;
+  vec2 heart=vec2(.05+.03*fract(s*.37),-.085-.04*fract(s*.73))*vec2(fract(s*1.9)>.5?1.:-1.,1.); float r=length(w.yz-heart+vec2(bend,bend*.6));
+  float turn=r/.0052+fbm(vec3(w.x*.9,w.yz*13.)+o)*2.6,ring=fract(turn),each=.35+.95*fract(sin(floor(turn)*12.99+s)*4375.5),late=smoothstep(.25,.9,ring)*(1.-smoothstep(.92,1.,ring))*each;
+  float fibre=fbm(vec3(w.x*7.,w.yz*400.)+o*3.),cloud=fbm(vec3(w.x*1.3,w.yz*10.)+o*.7),k=clamp(late*.42+(fibre-.5)*.62+(cloud-.42)*.9+.10,0.,1.);
+  vec3 c=mix(vec3(.335,.158,.070),vec3(.112,.044,.019),k)*(1.+tone+.22*(fract(s*7.7)-.5)); c=mix(c,vec3(.070,.036,.022)*(1.2-.6*k),dark); rough=.38+.12*late; return c;
+}
+vec3 stoneTile(vec2 p,float s,out float gap){ vec2 q=p/s,i=floor(q),f=abs(fract(q)-.5); gap=smoothstep(.4965,.4985,max(f.x,f.y)); return vec3(i,fract(sin(dot(i,vec2(12.9,78.2)))*4375.5)); }
+Skin surf(int id,vec3 p,inout vec3 n,int face){
+  vec4 a=P(id,0),b=P(id,1),e=P(id,5),g=P(id,4); int mat=int(b.w),type=int(a.w); float seed=P(id,2).w,tone=P(id,3).w; vec3 u=P(id,2).xyz,v=P(id,3).xyz; p-=g.xyz;
+  Skin s=Skin(vec3(.7),.6,.04,vec3(0),0.); vec3 q=p+g.xyz-a.xyz,l=q; vec3 half_=b.xyz;
+  if(type<=1){ vec3 w=cross(u,v); l=vec3(dot(q,u),dot(q,v),dot(q,w)); }
+  if(type==2){ vec3 ax=b.xyz-a.xyz; float L=length(ax); ax/=L; vec3 k=abs(ax.z)<.9?normalize(cross(ax,vec3(0,0,1))):vec3(1,0,0); vec3 k2=cross(ax,k); l=vec3(dot(q,ax),dot(q,k),dot(q,k2)); half_=vec3(L,.01,.01); }
+  if(mat==1||mat==2||mat==20){ int ax=half_.x>=half_.y&&half_.x>=half_.z?0:half_.y>=half_.z?1:2; vec3 w=ax==0?l:ax==1?l.yxz:l.zxy; if(type==2&&face==2) w=abs(n.y)>.5?vec3(q.z,fract(q.x/.157)*.157-.07,.03+floor(q.x/.157)*.3):q; s.c=timber(w,seed,mat==1?0.:.82,tone,s.rough); if(type<=1&&face==ax) s.c*=.72;
+    if(mat==20){ s.c=timber(w,seed,.45,tone,s.rough); vec2 t=face==2?l.xy:vec2(face==0?l.y:l.x,l.z); t*=1./.095; vec2 c=fract(t)-.5; float r=length(c),an=atan(c.y,c.x),pet=.30+.12*cos(an*(fract(sin(dot(floor(t),vec2(3.1,7.7)))*91.)>.5?8.:4.)); float cut=smoothstep(.02,-.02,abs(r-pet)-.035)+smoothstep(.455,.475,max(abs(c.x),abs(c.y)))+smoothstep(.10,.07,r); s.c*=1.-.62*clamp(cut,0.,1.); } }
+  else if(mat==3||mat==25||mat==4){
+    vec3 wall=vec3(.80,.785,.75)*(1.-.05*fbm(p*2.2));
+    if(mat==4){ float m=fbm(p*vec3(2.4,2.4,3.)),m2=fbm(p*9.+3.); wall=mix(vec3(.50,.245,.155),vec3(.40,.175,.105),clamp(m*1.3-.2,0.,1.))*(.92+.16*m2); }
+    bool raw=mat==25||p.z>coat+(fbm(p*2.4)-.5)*.5;
+    if(raw){ float x=abs(n.x)>.6?p.y:p.x; if(abs(n.z)>.6) x=p.x+p.y; float row=floor((p.z-.05)/.2); vec2 t=vec2(x/.4+.5*mod(row,2.),(p.z-.05)/.2),i=floor(t),f=abs(fract(t)-.5); float k=fract(sin(dot(i,vec2(12.9,78.2)))*4375.5),pit=smoothstep(.62,.75,vn(p*38.+i.xyx));
+      s.c=mix(vec3(.385,.175,.105),vec3(.275,.115,.070),k)*(.85+.4*fbm(p*11.))*(1.-.45*pit); float joint=max(smoothstep(.482,.492,f.x),smoothstep(.465,.482,f.y)); if(abs(n.z)<.6) s.c=mix(s.c,vec3(.47,.36,.28),joint*.75); s.rough=.9; }
+    else { s.c=wall; s.rough=.85; n=normalize(n+(vec3(vn(p*14.),vn(p*14.+9.),vn(p*14.+19.))-.5)*.03); } }
+  else if(mat==5){ float gap; vec3 i=stoneTile(p.xy+vec2(.4,0.),.8,gap); float m=fbm(vec3(p.xy*1.1+i.xy*3.7,i.z*9.)),m2=fbm(vec3(p.xy*5.,i.z*5.)); s.c=mix(vec3(.235,.245,.235),vec3(.335,.335,.31),clamp(m*.9+i.z*.35-.1,0.,1.))*(.9+.2*m2); s.c*=1.-.45*gap; s.rough=.24+.1*m2; s.f0=.045; if(n.z<.5) s.c=vec3(.3,.3,.29); }
+  else if(mat==24){ float row=floor(p.y/.16),x=p.x+fract(sin(row*17.3)*43.)*2.4,i=floor(x/1.9); s.c=timber(vec3(p.x,fract(p.y/.16)*.16-.08,.03),row*3.7+i*1.3,0.,.12,s.rough)*1.25; float f=abs(fract(p.y/.16)-.5); s.c*=1.-.5*max(smoothstep(.48,.492,f),smoothstep(.498,.4995,abs(fract(x/1.9)-.5))); s.rough=.4; }
+  else if(mat==6){
+    if(face==0){ vec2 m=abs(n.x)>abs(n.y)?vec2(p.y,p.z):vec2(p.x,p.z); float row=m.y/.155,cx=m.x/.27+.5*mod(floor(row),2.),k=fract(sin(dot(floor(vec2(cx,row)),vec2(12.9,78.2)))*4375.5),fy=fract(row),fx=fract(cx)-.5; vec3 along=abs(n.x)>abs(n.y)?vec3(0,1,0):vec3(1,0,0),upS=normalize(cross(n,along)); if(upS.z<0.) upS=-upS;
+      s.c=mix(vec3(.400,.185,.110),vec3(.270,.130,.088),k)*(.8+.4*fbm(p*3.))*mix(1.,.82,fbm(p*.7+4.)); s.c*=1.-.62*smoothstep(.86,.98,fy)*1.; s.c*=1.-.4*smoothstep(.46,.49,abs(fx)); n=normalize(n+along*sin(fx*6.283)*-.34-upS*(.16-.25*smoothstep(.8,1.,fy))); s.rough=.75; }
+    else if(face==1){ float x=abs(n.x)>abs(n.y)?p.y:p.x; float row=floor(x/.13); s.c=timber(vec3(abs(n.x)>abs(n.y)?p.x:p.y,fract(x/.13)*.13-.06,.02),row*2.7,.22,-.12,s.rough); s.c=mix(s.c,vec3(dot(s.c,vec3(.33)))*vec3(1.25,.95,.72),.35); s.c*=1.-.6*smoothstep(.46,.49,abs(fract(x/.13)-.5)); }
+    else s.c=timber(vec3(abs(n.x)>.5?p.y:p.x,.02,p.z*.5),3.,0.,-.15,s.rough); }
+  else if(mat==7||mat==8){ float w=vn(l*vec3(420.,420.,420.)); s.c=mat==7?vec3(.70,.66,.59):vec3(.245,.105,.115); if(mat==8){ vec2 t=(abs(n.z)>.6?l.xy:vec2(l.x+l.y,l.z))/.085; vec2 c=fract(t)-.5; float r=length(c); s.c=mix(s.c,vec3(.52,.33,.29),.55*smoothstep(.03,.0,abs(r-.27)-.04)+.4*smoothstep(.12,.08,r)); } s.c*=.86+.22*w; s.rough=.95; s.f0=.02; n=normalize(n+(vec3(vn(p*6.),vn(p*6.+5.),vn(p*6.+11.))-.5)*.045); }
+  else if(mat==9){ float w=vn(vec3(p.x*190.,p.y*60.,0.)),m=fbm(vec3(p.x*3.,p.y*14.,1.)); s.c=mix(vec3(.50,.47,.41),vec3(.34,.36,.35),clamp(m*1.5-.35,0.,1.))*(.75+.4*w); vec2 ed=half_.xy-abs(l.xy); if(min(ed.x,ed.y)<.09&&min(ed.x,ed.y)>.05) s.c*=.55; s.rough=1.; s.f0=.02; }
+  else if(mat==10){ s.c=vec3(.085,.07,.055); s.rough=1.; s.f0=0.; }
+  else if(mat==11){ s.c=mix(vec3(.060,.125,.028),vec3(.125,.185,.040),fract(seed*.61+.3))*(1.+tone); s.rough=.45; s.thin=.45; }
+  else if(mat==12){ s.c=mix(vec3(.30,.26,.21),vec3(.19,.155,.12),fbm(p*vec3(9.,9.,16.))); s.rough=.9; }
+  else if(mat==13){ s.c=vec3(.8,.75,.68); s.glow=vec3(1.,.72,.42)*(.5+4.*lampK); }
+  else if(mat==26){ s.c=vec3(.42,.27,.23); s.glow=vec3(1.,.50,.27)*1.1*lampK; s.rough=.9; }
+  else if(mat==15){ vec2 t=l.xz*vec2(1.,1.); float m=fbm(vec3(t*3.1+seed,1.)),r=length(t-vec2(.0,.25)),k=smoothstep(.02,-.02,abs(sin(r*22.+m*5.))-.25); s.c=mix(vec3(.50,.085,.045),vec3(.62,.20,.07),clamp(m*1.6-.3,0.,1.)); s.c=mix(s.c,vec3(.66,.44,.22),k*.55); s.c=mix(s.c,vec3(.10,.05,.04),smoothstep(.6,.72,fbm(vec3(t*7.,seed)))*.7); s.rough=.7; }
+  else if(mat==16){ s.c=vec3(.62,.40,.17); s.rough=.3; s.f0=.55; }
+  else if(mat==17){ s.c=mix(vec3(.34,.32,.29),vec3(.56,.53,.48),vn(p*60.)); s.rough=.95; }
+  else if(mat==18){ s.c=vec3(.52,.505,.475)*(.88+.22*fbm(p*3.))*(.94+.1*vn(p*60.)); s.rough=.8; }
+  else if(mat==19){ float m=fbm(p*2.6),ve=smoothstep(.06,.0,abs(fbm(p*1.9+5.)-.5)); s.c=mix(vec3(.76,.745,.715),vec3(.55,.51,.46),ve*.6+.15*m); s.rough=.22; }
+  else if(mat==21){ s.c=vec3(.060,.115,.150)*(1.+.3*sin(p.z*160.)); s.rough=.35; }
+  else if(mat==23){ s.c=vec3(.33,.145,.085)*(.85+.3*fbm(p*8.)); s.rough=.85; }
+  return s;
+}
+void basis(vec3 n,out vec3 a,out vec3 b){a=normalize(abs(n.z)<.9?cross(n,vec3(0,0,1)):cross(n,vec3(1,0,0)));b=cross(n,a);}
+vec3 cosine(vec3 n){float r=rnd(),t=rnd()*2.*PI;vec3 a,b;basis(n,a,b);return normalize(sqrt(r)*(a*cos(t)+b*sin(t))+sqrt(1.-r)*n);}
+vec3 sunRay(){ vec3 a,b; basis(sunAt,a,b); float r=sqrt(rnd())*.022,t=rnd()*2.*PI; return normalize(sunAt+a*r*cos(t)+b*r*sin(t)); }
+vec3 sky(vec3 d){ if(d.z<0.) return vec3(.80,.79,.77)*.55*(sunC*sunAt.z+skyC); return skyC*(1.12-.3*d.z+.35*max(dot(d,sunAt),0.)*step(.01,sunC.r)); }
+float D(float a,float c){float q=c*c*(a*a-1.)+1.;return a*a/(PI*q*q);}
+float G(float a,float c){float k=a*.5;return c/(c*(1.-k)+k);}
+vec3 lobe(Skin s,vec3 n,vec3 v,vec3 d,out float c){ c=dot(n,d); float back=0.; if(c<=0.){ if(s.thin<=0.) return vec3(0); c=-c; return s.c*vec3(1.1,1.25,.6)*s.thin; }
+  vec3 h=normalize(d+v); float al=max(s.rough*s.rough,.02),nv=max(dot(n,v),.05),fr=s.f0+(1.-s.f0)*pow(1.-max(dot(h,v),0.),5.); return s.c*(1.-fr)*(1.-s.thin*.5)+min(D(al,max(dot(n,h),0.))*G(al,c)*G(al,nv)/(4.*c*nv)*fr*PI,8.); }
+vec3 lit(vec3 p,vec3 n,vec3 v,Skin s){
+  vec3 sum=vec3(0); float c;
+  if(sunC.r>.002){ vec3 d=sunRay(),f=lobe(s,n,v,d,c); if(c>0.&&f.g>0.&&!blocked(p+d*2e-4+n*sign(dot(n,d))*2e-4,d,1e8)) sum+=f*c*sunC; }
+  if(lampK>.002){ float all=0.,pr=1.; int i=0; for(int j=0;j<lampN;j++){ vec3 q=lampP[j].xyz-p; float w=lampC[j].r/(dot(q,q)+.15); all+=w; if(rnd()*all<w){i=j;pr=w;} }
+    float chance=pr/all; vec4 L=lampP[i],C=lampC[i]; vec3 at=L.xyz; if(C.w>0.){ float t=rnd()*2.*PI; at+=vec3(cos(t),0.,sin(t))*C.w*mix(.86,1.,rnd()); } else { float z=rnd()*2.-1.,t=rnd()*2.*PI; at+=vec3(sqrt(1.-z*z)*vec2(cos(t),sin(t)),z)*L.w; }
+    vec3 d=at-p; float r=length(d); d/=r; vec3 f=lobe(s,n,v,d,c); if(c>0.&&f.r>0.&&!blocked(p+n*sign(dot(n,d))*2e-4,d,r-.02)) sum+=f*c*C.rgb*lampK/chance/max(r*r,.0035); }
+  return sum;
+}
+void main(){
+  start(ivec2(gl_FragCoord.xy)); color=vec4(0); ground=vec4(0); paint=vec4(0); form=vec4(0); 
+  vec2 v=((gl_FragCoord.xy-.5+vec2(rnd(),rnd()))/size*2.-1.)*lens; vec3 d=normalize(ahead+right*v.x+up*v.y),o=eye;
+  { float r=sqrt(rnd())*aperture,t=rnd()*2.*PI; vec3 sharp=eye+d*(focus/dot(d,ahead)); o+=(right*cos(t)+up*sin(t))*r; d=normalize(sharp-o); }
+  vec3 through=vec3(1),sum=vec3(0); bool first=true,bright=true; float from=1e-3;
+  for(int k=0;k<9;k++){
+    Hit h=trace(o,d,from,1e9,!first); float g=d.z<-1e-4?-o.z/d.z:1e9;
+    if(h.id<0||h.t>g){
+      if(first){ if(g>1e8||floorSeen<=0.) return; // the paper only takes shadows
+        vec3 p=o+d*g+vec3(0,0,1e-3),w=cosine(vec3(0,0,1)); float A=dot(sky(w),vec3(1)),B=blocked(p,w,1e8)?A*.18:A; vec3 z=sunRay(); float S=dot(sunC,vec3(1))*z.z; A+=S; if(!blocked(p,z,1e8)) B+=S; vec2 off=max(abs(p.xy-vec2(-.15,0.))-vec2(7.45,5.1),0.); ground=vec4(A,B,floorSeen*mix(1.,1.-smoothstep(.1,2.,length(off)),rim),1); return; } // the shadow runs out near the house
+      sum+=through*sky(d); break;
+    }
+    int mat=int(P(h.id,1).w); vec3 p=o+d*h.t;
+    if(mat==14){ float c=abs(dot(d,h.n)); if((k==0?fract(rnd()/float(rayCount)+float(pass)*.61803399+vn(vec3(gl_FragCoord.xy*7.3,1.))):rnd())<.03+.97*pow(1.-c,5.)){ d=reflect(d,h.n); first=false; } o=p; from=1e-3; continue; }
+    vec3 n=h.n; if(dot(n,d)>0.) n=-n; vec3 flat_=n; Skin s=surf(h.id,p,n,h.face); if(dot(n,d)>-.02) n=normalize(n-d*(.03+dot(n,d)));
+    if(form==vec4(0)){ paint.rgb=max(s.c+s.glow*.5,vec3(.02)); form=vec4(n,dot(p-eye,ahead)); }
+    if(bright) sum+=through*min(s.glow,first?vec3(3.):vec3(1.2));
+    vec3 e=through*lit(p,n,-d,s); sum+=k==0?min(e,vec3(12)):min(e,vec3(3.));
+    first=false; float fr=s.f0+(1.-s.f0)*pow(1.-max(dot(n,-d),0.),5.)*(1.-s.rough*.8),pick=clamp(fr*2.2,.05,.7);
+    if(rnd()<pick){ float al=max(s.rough*s.rough,.01),u=rnd(),z=rnd()*2.*PI,ct=sqrt((1.-u)/(1.+(al*al-1.)*u)),st=sqrt(1.-ct*ct); vec3 a,b; basis(n,a,b); d=reflect(d,normalize((a*cos(z)+b*sin(z))*st+n*ct)); if(dot(d,flat_)<=0.) break; through*=fr/pick*(mat==16?s.c:vec3(1)); bright=s.rough<.3; }
+    else { bool back=s.thin>0.&&rnd()<s.thin; d=cosine(back?-n:n); through*=s.c*(back?vec3(1.1,1.25,.6):vec3(1))*(1.-fr)/(1.-pick); bright=false; if(back) flat_=-flat_; }
+    o=p+flat_*3e-4; from=1e-4; float m=max(through.r,max(through.g,through.b)); if(k>2){ float q=clamp(m*1.6,.08,1.); if(rnd()>q) break; through/=q; }
+  }
+  if(any(isnan(sum))||any(isinf(sum))) sum=vec3(0);
+  float l=dot(sum/max(paint.rgb,vec3(.02)),vec3(.3,.59,.11)); paint.a=l*l; color=vec4(sum,1);
+}
+</script>
+<script id="split" type="x-shader">#version 300 es
+// Takes the paint off the picture, so only the light is smoothed and every grain and pattern stays sharp
+precision highp float; uniform sampler2D sums, floors, paints; uniform float count; layout(location=0) out vec4 color; layout(location=1) out vec4 shade;
+void main(){ ivec2 p=ivec2(gl_FragCoord.xy); vec4 s=texelFetch(sums,p,0),f=texelFetch(floors,p,0),c=texelFetch(paints,p,0); color=vec4(0); shade=vec4(f.x>0.?1.-clamp(f.y/f.x,0.,1.):0.,f.x>0.?f.w/count:0.,0,1);
+  if(s.a>0.){ vec3 l=s.rgb/max(c.rgb,vec3(.02*s.a)); float m=dot(l,vec3(.3,.59,.11)); color=vec4(l,max(c.a/s.a-m*m,0.)/s.a+1e-5); } }
+</script>
+<script id="smooth" type="x-shader">#version 300 es
+precision highp float; uniform sampler2D lights, shades, forms, sums; uniform int stride; layout(location=0) out vec4 color; layout(location=1) out vec4 shade;
+void main(){ ivec2 p=ivec2(gl_FragCoord.xy),top=textureSize(lights,0)-1; vec4 c=texelFetch(lights,p,0),g=texelFetch(forms,p,0),q=texelFetch(shades,p,0); float a=texelFetch(sums,p,0).a; vec3 n=normalize(g.xyz+1e-9); float z=g.w/max(a,1.),l=dot(c.rgb,vec3(.3,.59,.11));
+  float dev=0.,W=0.; for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){ dev+=texelFetch(lights,clamp(p+ivec2(x,y),ivec2(0),top),0).a; } dev=sqrt(dev/9.);
+  vec4 sum=vec4(0); float w1=0.,v=0.,s1=0.,s2=0.; float k[3]=float[3](.375,.25,.0625);
+  for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){ ivec2 t=clamp(p+ivec2(x,y)*stride,ivec2(0),top); float h=k[abs(x)]*k[abs(y)]; vec4 S=texelFetch(shades,t,0); float e=h*S.y*exp(-abs(S.x-q.x)*9.); s1+=S.x*e; s2+=e;
+    if(a<=0.) continue; vec4 C=texelFetch(lights,t,0),G=texelFetch(forms,t,0); float A=texelFetch(sums,t,0).a; if(A<=0.) continue; vec3 N=normalize(G.xyz+1e-9); float Z=G.w/A;
+    float w=h*pow(max(dot(n,N),0.),90.)*exp(-abs(Z-z)/(z*.004*float(stride)*length(vec2(x,y))+.004))*exp(-abs(dot(C.rgb,vec3(.3,.59,.11))-l)/(3.2*dev+1e-4)); sum.rgb+=C.rgb*w; v+=C.a*w*w; w1+=w; }
+  color=w1>0.?vec4(sum.rgb/w1,v/(w1*w1)):c; shade=vec4(s2>0.?s1/s2:q.x,q.yzw); }
+</script>
+<script id="finish" type="x-shader">#version 300 es
+precision highp float; uniform sampler2D sums, floors, inks, lights, shades, paints; uniform float count, drawn, exposure, fade; out vec4 color;
+vec3 film(vec3 x){x*=exposure; float l=dot(x,vec3(.3,.59,.11)); x=(x*(2.51*x+.03))/(x*(2.43*x+.59)+.14); return pow(clamp(x,0.,1.),vec3(1./2.2));}
+void main(){
+  ivec2 p=ivec2(gl_FragCoord.xy); vec4 s=texelFetch(sums,p,0),f=texelFetch(floors,p,0); float ink=clamp(texelFetch(inks,p,0).r/drawn,0.,1.); vec3 c=vec3(247,246,243)/255.;
+  if(f.x>0.){ vec2 q=abs(gl_FragCoord.xy/vec2(textureSize(floors,0))*2.-1.); float shade=texelFetch(shades,p,0).x*f.z/count*(1.-smoothstep(.7,.99,q.x))*(1.-smoothstep(.7,.98,q.y)); c*=mix(vec3(1),vec3(.33,.32,.32),clamp(shade*1.05,0.,1.)); }
+  if(s.a>0.) c=mix(c,film(texelFetch(lights,p,0).rgb*max(texelFetch(paints,p,0).rgb/s.a,vec3(.02))),clamp(s.a/count,0.,1.));
+  color=vec4(mix(c,vec3(27,26,24)/255.,ink*.92),1);
+}
+</script>
+<script>
+const text = (id) => document.getElementById(id).textContent
+let gl, programs, square, set
+function program(vertex, pixel) {
+  const p = gl.createProgram()
+  for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, pixel]]) { const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); gl.attachShader(p, s) }
+  gl.bindAttribLocation(p, 0, 'corner'); gl.bindAttribLocation(p, 1, 'a'); gl.bindAttribLocation(p, 2, 'b'); gl.bindAttribLocation(p, 3, 'c')
+  gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p))
+  return { p, u: (name) => gl.getUniformLocation(p, name) }
+}
+function floats() { const x = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, x); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST); return x }
+function setup(size) {
+  if (!gl) {
+    const canvas = document.createElement('canvas')
+    gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true, powerPreference: 'high-performance' }); gl.getExtension('EXT_color_buffer_float'); gl.getExtension('EXT_float_blend')
+    const whole = '#version 300 es\nin vec2 corner;void main(){gl_Position=vec4(corner,0,1);}'
+    programs = { lines: program(text('lineV'), text('tools') + text('lines')), light: program(whole, text('tools') + text('light')), finish: program(whole, text('finish')), split: program(whole, text('split')), smooth: program(whole, text('smooth')) }
+    square = gl.createVertexArray(); gl.bindVertexArray(square); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    set = { canvas, prims: floats(), nodes: floats(), strokes: gl.createVertexArray(), data: gl.createBuffer() }
+    gl.bindVertexArray(set.strokes); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, -1, 1, -1, 0, 1, 1, 1]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    gl.bindBuffer(gl.ARRAY_BUFFER, set.data); for (const k of [0, 1, 2]) { gl.enableVertexAttribArray(k + 1); gl.vertexAttribPointer(k + 1, 4, gl.FLOAT, false, 48, k * 16); gl.vertexAttribDivisor(k + 1, 1) }
+  }
+  set.canvas.width = set.canvas.height = set.size = size
+  const target = (count) => { const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); const t = [...Array(count)].map((_, i) => { const x = floats(); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, size, size); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, x, 0); return x }); gl.drawBuffers(t.map((_, i) => gl.COLOR_ATTACHMENT0 + i)); return { f, t } }
+  set.light = target(4); set.ink = target(1); set.clean = [target(2), target(2)]
+}
+function put(texture, data) { const rows = Math.ceil(data.length / 4096), a = new Float32Array(rows * 4096); a.set(data); gl.bindTexture(gl.TEXTURE_2D, texture); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1024, rows, 0, gl.RGBA, gl.FLOAT, a) }
+// The pieces as they stand now, as a list for the shaders and a tree of boxes that finds them quickly
+function assemble(where) {
+  const list = []
+  const push = (p, c, h, u, g) => list.push({ p, c, h, u, off: g.off || [0, 0, 0], seen: g.seen ?? 1, made: g.made ?? 9 })
+  for (const p of PRIMS) {
+    const g = where(p.group); if (!g || g.seen <= 0) continue
+    let { c, h, u } = p
+    if (g.rise !== undefined && g.rise < 1) {
+      if (p.wall) { // whole courses, then the one being laid
+        const top = F + g.rise * (W - F), z0 = c[2] - h[2], z1 = c[2] + h[2], course = F + Math.floor((top - F) / 0.2) * 0.2, part = (top - course) / 0.2
+        if (z0 < course) { const z = Math.min(z1, course); push(p, [c[0], c[1], (z0 + z) / 2], [h[0], h[1], (z - z0) / 2], u, g) }
+        const a = Math.max(z0, course), z = Math.min(z1, course + 0.2)
+        if (z - a > 0.01 && part > 0.05 && z0 <= course + 0.01) { const k = h[0] > h[1] ? 0 : 1, l = Math.ceil(part * h[k] * 5) / 5 / 1, w = Math.min(l, h[k]), cc = [...c], hh = [...h]; cc[k] = c[k] - h[k] + w; hh[k] = w; cc[2] = (a + z) / 2; hh[2] = (z - a) / 2; push(p, cc, hh, u, g) }
+        continue
+      }
+      if (p.type === CYL) h = [h[0], h[1], mix(c[2], h[2], g.rise)]
+      else { const z0 = c[2] - h[2], l = h[2] * g.rise; c = [c[0], c[1], z0 + l]; h = [h[0], h[1], l] }
+    }
+    if (g.scale !== undefined && g.scale < 1) {
+      const k = g.scale, to = (q) => add(g.pivot, mul(sub(q, g.pivot), k)); c = to(c)
+      if (p.type === CYL) { h = to(h); u = [u[0] * k, 0, 0] } else h = mul(h, k)
+    }
+    if (g.off) { c = add(c, g.off); if (p.type === CYL) h = add(h, g.off) }
+    push(p, c, h, u, g)
+  }
+  const data = [], around = []
+  list.forEach(({ p, c, h, u, off, seen, made }) => {
+    data.push(...c, p.type, ...h, p.mat, ...u, p.seed, ...p.v, p.tone, ...off, seen, made, p.extra, 0, 0)
+    let lo, hi
+    if (p.type <= SOFT) { const w = cross(u, p.v), r = [0, 1, 2].map((i) => Math.abs(u[i]) * h[0] + Math.abs(p.v[i]) * h[1] + Math.abs(w[i]) * h[2]); lo = sub(c, r); hi = add(c, r) }
+    else if (p.type === CYL) { lo = c.map((v, i) => Math.min(v, h[i]) - u[0]); hi = c.map((v, i) => Math.max(v, h[i]) + u[0]) }
+    else if (p.type === BALL) { lo = sub(c, h); hi = add(c, h) }
+    else if (p.type === LEAF) { const r = [0, 1, 2].map((i) => Math.abs(u[i]) * h[0] + Math.abs(p.v[i]) * h[1] * 1.15 + 0.001); lo = sub(c, r); hi = add(c, r) }
+    else { lo = [c[0] - h[0], c[1] - h[1], c[2] - 0.01]; hi = [c[0] + h[0], c[1] + h[1], c[2] + h[2] * Math.min(h[0], h[1]) + u[0] + 0.01] }
+    around.push({ lo: lo.map((v) => v - 1e-4), hi: hi.map((v) => v + 1e-4) })
+  })
+  const nodes = []
+  const grow = (ids) => {
+    const lo = [0, 1, 2].map((i) => Math.min(...ids.map((n) => around[n].lo[i]))), hi = [0, 1, 2].map((i) => Math.max(...ids.map((n) => around[n].hi[i]))), me = nodes.length / 8
+    nodes.push(...lo, ids.length === 1 ? ids[0] : -1, ...hi, 0)
+    if (ids.length > 1) {
+      const mid = (n, i) => around[n].lo[i] + around[n].hi[i], wide = [0, 1, 2].map((i) => Math.max(...ids.map((n) => mid(n, i))) - Math.min(...ids.map((n) => mid(n, i)))), k = wide.indexOf(Math.max(...wide))
+      const sorted = [...ids].sort((a, b) => mid(a, k) - mid(b, k)); let best = ids.length >> 1
+      if (ids.length > 3) { // where to cut: the split with the least surface to search
+        const area = (l, h) => { const d = sub(h, l); return d[0] * d[1] + d[1] * d[2] + d[2] * d[0] }, sweep = (order) => { let l = [1e9, 1e9, 1e9], h = [-1e9, -1e9, -1e9]; return order.map((n) => { l = l.map((v, i) => Math.min(v, around[n].lo[i])); h = h.map((v, i) => Math.max(v, around[n].hi[i])); return area(l, h) }) }
+        const left = sweep(sorted), right = sweep([...sorted].reverse()).reverse(); let cost = 1e30; for (let i = 1; i < sorted.length; i++) { const c = left[i - 1] * i + right[i] * (sorted.length - i); if (c < cost) { cost = c; best = i } }
+      }
+      grow(sorted.slice(0, best)); grow(sorted.slice(best))
+    }
+    nodes[me * 8 + 7] = nodes.length / 8
+  }
+  if (list.length) grow(list.map((_, i) => i))
+  put(set.prims, data); put(set.nodes, nodes); return nodes.length / 8
+}
+const LIGHT = { sunAt: unit([0.66, -0.56, 0.47]), sun: [2.35, 2.12, 1.75], sky: [0.50, 0.56, 0.64] }
+async function render(f, size = 640, rays = 128, bold = 1) {
+  if (set?.size !== size) setup(size)
+  const s = state(f), ahead = unit(sub(s.at, s.eye)), right = unit(cross(ahead, [0, 0, 1])), up = cross(right, ahead)
+  const shared = ({ p, u }, count) => {
+    gl.useProgram(p); gl.uniform3fv(u('eye'), s.eye); gl.uniform3fv(u('right'), right); gl.uniform3fv(u('up'), up); gl.uniform3fv(u('ahead'), ahead); gl.uniform1f(u('lens'), s.lens); gl.uniform1f(u('size'), size); gl.uniform1i(u('nodeCount'), count)
+    ;[['prims', set.prims], ['nodes', set.nodes]].forEach(([name, t], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(u(name), i) })
+  }
+  const wait = () => { gl.finish(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4)) }
+  gl.viewport(0, 0, size, size); gl.disable(gl.BLEND); gl.clearColor(0, 0, 0, 0)
+  for (const t of [set.light, set.ink]) { gl.bindFramebuffer(gl.FRAMEBUFFER, t.f); gl.clear(gl.COLOR_BUFFER_BIT) }
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE)
+  // the drawing
+  const strokes = [], drawn = 24, states = new Map(), toward = unit(sub(s.eye, s.at))
+  for (const l of LINES) {
+    const key = l.group + l.phase; if (!states.has(key)) states.set(key, s.ink(l.group, l.phase)); const g = states.get(key); if (!g) continue
+    const grown = clamp((g.drawn - l.at * 0.7) / 0.3); if (!grown) continue
+    const stroke = (a, b, weight = l.weight) => strokes.push(...(g.off ? add(a, g.off) : a), 0, ...(g.off ? add(b, g.off) : b), 0, g.ink * Math.min(1, 0.45 + weight * 0.62), Math.max(0.42, weight * 0.72) * bold * size / 1280 * 0.82, g.below, 0)
+    if (!l.shape) stroke(l.a, mix3(l.a, l.b, grown))
+    else if (l.shape === 'tube') {
+      const axis = unit(sub(l.b, l.a)), side = mul(unit(cross(axis, toward)), l.r); for (const k of [1, -1]) { const e = mul(side, k); stroke(add(l.a, e), mix3(add(l.a, e), add(l.b, e), grown)) }
+      const p = Math.abs(axis[2]) < 0.9 ? unit(cross(axis, [0, 0, 1])) : [1, 0, 0], q = cross(axis, p), n = 20, ring = (c, i) => add(c, add(mul(p, Math.cos(i / n * 6.2832) * l.r), mul(q, Math.sin(i / n * 6.2832) * l.r)))
+      for (const c of [l.a, l.b]) for (let i = 0; i < n * grown; i++) stroke(ring(c, i), ring(c, i + 1))
+    } else { const p = unit(cross(toward, [0, 0, 1])), q = cross(p, toward), n = 20, ring = (i) => add(l.a, add(mul(p, Math.cos(i / n * 6.2832) * l.r[0]), mul(q, Math.sin(i / n * 6.2832) * l.r[2]))); for (let i = 0; i < n * grown; i++) stroke(ring(i), ring(i + 1)) }
+  }
+  if (strokes.length) {
+    const count = assemble((g) => (s.solid(g) ? { off: g === 'roof' ? [0, 0, s.roofOff] : undefined } : null)), lines = programs.lines; shared(lines, count)
+    gl.bindVertexArray(set.strokes); gl.bindBuffer(gl.ARRAY_BUFFER, set.data); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(strokes), gl.DYNAMIC_DRAW)
+    // each pass takes the strongest line in a pixel; the passes are then added up
+    set.one ??= {}; const one = (set.one[size] ??= (() => { const x = floats(); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, size, size); const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, x, 0); return { f, x } })())
+    programs.copy ??= program('#version 300 es\nin vec2 corner;void main(){gl_Position=vec4(corner,0,1);}', '#version 300 es\nprecision highp float;uniform sampler2D from;out vec4 color;void main(){color=texelFetch(from,ivec2(gl_FragCoord.xy),0);}')
+    for (let k = 0; k < drawn; k++) {
+      gl.useProgram(lines.p); gl.uniform1i(lines.u('pass'), k); for (const [i, t] of [set.prims, set.nodes].entries()) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t) }
+      gl.bindVertexArray(set.strokes); gl.bindFramebuffer(gl.FRAMEBUFFER, one.f); gl.clear(gl.COLOR_BUFFER_BIT); gl.blendEquation(gl.MAX); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, strokes.length / 12); gl.blendEquation(gl.FUNC_ADD)
+      gl.bindVertexArray(square); gl.bindFramebuffer(gl.FRAMEBUFFER, set.ink.f); gl.useProgram(programs.copy.p); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, one.x); gl.uniform1i(programs.copy.u('from'), 0); gl.drawArrays(gl.TRIANGLES, 0, 3); if (k % 4 === 3) wait()
+    }
+  }
+  // the building
+  gl.bindVertexArray(square); const count = assemble(s.real), light = programs.light
+  if (count) {
+    shared(light, count); gl.bindFramebuffer(gl.FRAMEBUFFER, set.light.f); const e = s.evening, u = light.u
+    gl.uniform3fv(u('sunAt'), unit(mix3(LIGHT.sunAt, [0.72, -0.66, 0.24], e))); gl.uniform3fv(u('sunC'), mix3(LIGHT.sun, [1.55, 0.98, 0.58], e)); gl.uniform3fv(u('skyC'), mix3(LIGHT.sky, [0.38, 0.385, 0.44], e))
+    gl.uniform1f(u('coat'), s.coat); gl.uniform1f(u('floorSeen'), s.ground); gl.uniform1f(u('rim'), s.rim); gl.uniform1f(u('aperture'), s.far < 8 ? 0.006 : 0.012); gl.uniform1f(u('focus'), s.far); gl.uniform1f(u('lampK'), s.lamps * 0.6)
+    gl.uniform1i(u('rayCount'), rays); gl.uniform1i(u('lampN'), LAMPS.length); LAMPS.forEach((l, i) => { gl.uniform4f(u(`lampP[${i}]`), ...l.at, l.r || 0); gl.uniform4f(u(`lampC[${i}]`), ...l.c.map((v) => v * l.k * mix(l.day ?? 0.5, 1, e)), l.ring || 0) })
+    for (let k = 0; k < rays; k++) { gl.uniform1i(u('pass'), k + 1); gl.drawArrays(gl.TRIANGLES, 0, 3); if (k % 2) wait() }
+  }
+  gl.disable(gl.BLEND)
+  const pass = (q, to, textures, more = () => {}) => { gl.useProgram(q.p); gl.bindFramebuffer(gl.FRAMEBUFFER, to); Object.entries(textures).forEach(([name, t], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(q.u(name), i) }); more(q.u); gl.drawArrays(gl.TRIANGLES, 0, 3) }
+  const [sums, floors, paints, forms] = set.light.t; let clean = set.clean[0], other = set.clean[1]
+  pass(programs.split, clean.f, { sums, floors, paints }, (u) => gl.uniform1f(u('count'), rays))
+  for (const stride of [1, 2, 4, 8]) { pass(programs.smooth, other.f, { lights: clean.t[0], shades: clean.t[1], forms, sums }, (u) => gl.uniform1i(u('stride'), stride)); [clean, other] = [other, clean] }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); const end = programs.finish; gl.useProgram(end.p)
+  for (const [i, [name, t]] of [['sums', set.light.t[0]], ['floors', set.light.t[1]], ['inks', set.ink.t[0]], ['lights', clean.t[0]], ['shades', clean.t[1]], ['paints', paints]].entries()) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(end.u(name), i) }
+  gl.uniform1f(end.u('count'), rays); gl.uniform1f(end.u('drawn'), drawn); gl.uniform1f(end.u('exposure'), s.exposure); gl.drawArrays(gl.TRIANGLES, 0, 3)
+  return new Promise((done) => set.canvas.toBlob(done, 'image/png'))
+}
+function mix3(a, b, t) { return a.map((v, i) => mix(v, b[i], t)) }
+</script>

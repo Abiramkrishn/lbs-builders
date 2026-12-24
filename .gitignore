@@ -1,0 +1,25 @@
+# Built site: run "npm run build" to make it again
+/dist/
+*.zip
+
+# Original photographs and films
+/Images and Videos/
+/LBS_Builders_Company_Profile.pdf
+
+# Earlier versions, reports and working notes
+/Old version (before animation)/
+/New design (unfinished)/
+/Desktop.jpg
+/Mobile.jpg
+/Walkthrough.mp4
+/Lighthouse.html
+/LINKS.txt
+/README.md
+/.taste-skill/
+
+# System and local files
+.env*
+node_modules/
+__pycache__/
+.DS_Store
+Thumbs.db
