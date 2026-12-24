@@ -101,6 +101,8 @@ The tools in `scripts/` made the maps, the 3D scenes and the prepared photograph
 
 Build with `SITE_URL` set to the final address, then upload everything inside `dist/` to the web root of the host. No application server or database is needed.
 
+On [Vercel](https://vercel.com), import the repository and deploy: `vercel.json` holds the settings. Add `SITE_URL` under Environment Variables in the project settings.
+
 The site has to sit at the root of its domain, because its links start with `/`. The host should also:
 
 - show `/404.html` for missing pages
