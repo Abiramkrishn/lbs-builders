@@ -1,0 +1,2 @@
+# Same line endings on every computer; the site checks rely on them
+* text=auto eol=lf
